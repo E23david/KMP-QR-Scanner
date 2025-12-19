@@ -29,10 +29,7 @@ import org.jetbrains.compose.ui.tooling.preview.Preview
 @Preview
 fun App() {
     MaterialTheme {
-        // 1. 初始化藍牙管理器 (需搭配 BleHelper 使用)
         val bleManager = rememberBleManager()
-
-        // 2. 進入主畫面
         QRScannerWithDrawer(bleManager)
     }
 }
@@ -40,10 +37,7 @@ fun App() {
 @Composable
 fun QRScannerWithDrawer(bleManager: BleManager) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
     var currentScreen by remember { mutableStateOf("scan") }
-
-    // 3. 監聽藍牙連線狀態
     val isConnected by bleManager.isConnected.collectAsState()
 
     ModalNavigationDrawer(
@@ -140,6 +134,7 @@ fun ScanScreen(bleManager: BleManager, isConnected: Boolean) {
     var scannedText by remember { mutableStateOf("") }
     var scanHistory by remember { mutableStateOf(listOf<String>()) }
     var isCameraEnabled by remember { mutableStateOf(true) }
+    var lastRawQr by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().background(Color(0xFF1E1E1E))) {
         // === 相機區塊 ===
@@ -148,38 +143,56 @@ fun ScanScreen(bleManager: BleManager, isConnected: Boolean) {
             contentAlignment = Alignment.Center
         ) {
             if (isCameraEnabled) {
-                // 呼叫跨平台相機
                 QRCamera(
                     modifier = Modifier.fillMaxSize(),
-                    onQrCodeScanned = { qrText ->
-                        if (scanHistory.isEmpty() || scanHistory.first() != qrText) {
-                            scannedText = qrText
-                            scanHistory = listOf(qrText) + scanHistory.take(19)
+                    onQrCodeScanned = { rawQrText ->
+                        // 防止重複觸發
+                        if (lastRawQr != rawQrText) {
+                            lastRawQr = rawQrText
 
-                            // === 解析並傳送藍牙訊號 ===
                             try {
                                 val regex = Regex("(?i)(v3|v7)[:\\s-]?(\\d+)")
-                                val match = regex.find(qrText)
+                                val match = regex.find(rawQrText)
+
+                                var packet32Bit: Int = 0
+                                var displayLabel = ""
+
                                 if (match != null) {
+                                    // 🟢 情況 A: 標準格式 (v3:100)
                                     val typeStr = match.groupValues[1].lowercase()
                                     val valueStr = match.groupValues[2]
                                     val value = valueStr.toInt()
                                     val id = if (typeStr == "v3") 0x03 else 0x07
 
-                                    val packet32Bit = (id shl 24) or (value and 0xFFFFFF)
-
-                                    if (isConnected) {
-                                        bleManager.sendIntData(packet32Bit)
-                                        println("已傳送: $packet32Bit")
-                                    }
+                                    // 正常打包
+                                    packet32Bit = (id shl 24) or (value and 0xFFFFFF)
+                                    displayLabel = "標準指令"
+                                } else {
+                                    // 🟡 情況 B: 台鐵車票/發票/任何亂碼
+                                    // 強制將字串雜湊值轉為 Int (暴力轉換)
+                                    packet32Bit = rawQrText.hashCode()
+                                    displayLabel = "雜湊轉換"
                                 }
+
+                                // 轉成 Hex 字串 (例如 0xA1B2C3D4)
+                                val hexString = "0x" + packet32Bit.toUInt().toString(16).uppercase().padStart(8, '0')
+
+                                // 更新 UI
+                                scannedText = "$hexString ($displayLabel)"
+                                scanHistory = listOf(hexString) + scanHistory.take(19)
+
+                                // 🔥 無論什麼格式，通通發送！
+                                if (isConnected) {
+                                    bleManager.sendIntData(packet32Bit)
+                                    println("藍牙發送 [$displayLabel]: $hexString")
+                                }
+
                             } catch (e: Exception) {
                                 println("Error: ${e.message}")
                             }
                         }
                     }
                 )
-
                 Box(modifier = Modifier.size(250.dp).border(3.dp, Color(0xFF4CAF50), RoundedCornerShape(12.dp)))
 
                 Text(
@@ -204,7 +217,7 @@ fun ScanScreen(bleManager: BleManager, isConnected: Boolean) {
 
         Divider(color = Color.Gray, thickness = 2.dp)
 
-        // 底部資訊
+        // === 底部資訊 ===
         Column(modifier = Modifier.fillMaxWidth().weight(0.4f).padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(12.dp).background(if (isConnected) Color.Green else Color.Red, CircleShape))
@@ -213,18 +226,29 @@ fun ScanScreen(bleManager: BleManager, isConnected: Boolean) {
             }
             Spacer(modifier = Modifier.height(16.dp))
 
-            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(Color(0xFF2C2C2C))) {
+            // 最新掃描 (顯示轉換後的 Hex)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(Color(0xFF2C2C2C))
+            ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("最新掃描:", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text(if (scannedText.isEmpty()) "尚未掃描" else scannedText, color = Color(0xFF4CAF50))
+                    Text("發送數據 (Hex):", color = Color.White, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (scannedText.isEmpty()) "等待掃描..." else scannedText,
+                        color = Color(0xFF4CAF50),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
 
+            // 歷史紀錄
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(scanHistory) { item ->
                     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(Color(0xFF3C3C3C))) {
-                        Text(item, color = Color.White, modifier = Modifier.padding(12.dp), fontSize = 12.sp)
+                        Text(item, color = Color.LightGray, modifier = Modifier.padding(12.dp), fontSize = 12.sp)
                     }
                 }
             }
@@ -291,6 +315,6 @@ fun AboutScreen() {
         Icon(Icons.Default.Info, null, modifier = Modifier.size(100.dp), tint = Color(0xFF2196F3))
         Spacer(modifier = Modifier.height(24.dp))
         Text("QR Code 掃描器", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Version 2.0 (KMP + BLE)", fontSize = 16.sp, color = Color.Gray)
+        Text("Version 2.0 (Universal Hex)", fontSize = 16.sp, color = Color.Gray)
     }
 }

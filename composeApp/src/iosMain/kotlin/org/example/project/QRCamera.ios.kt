@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalForeignApi::class) // 1. 加上這個通行證
+@file:OptIn(ExperimentalForeignApi::class)
 
 package org.example.project
 
@@ -9,13 +9,16 @@ import kotlinx.cinterop.*
 import platform.AVFoundation.*
 import platform.Foundation.*
 import platform.UIKit.*
-import platform.darwin.* // 2. 加上這個引用 (解決 NSObject 和 dispatch)
+import platform.darwin.*
 
 @Composable
 actual fun QRCamera(
     modifier: Modifier,
     onQrCodeScanned: (String) -> Unit
 ) {
+    // 🔥 關鍵修正：使用 remember 把協調器存起來，避免被記憶體回收機制殺掉
+    val coordinator = remember { ScannerCoordinator(onQrCodeScanned) }
+
     UIKitView(
         factory = {
             val cameraView = UIView()
@@ -28,7 +31,6 @@ actual fun QRCamera(
             videoPreviewLayer.frame = UIScreen.mainScreen.bounds
             cameraView.layer.addSublayer(videoPreviewLayer)
 
-            // 3. 修正 dispatch 的型別問題 (.toLong(), .toULong())
             val queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.toLong(), 0.toULong())
 
             dispatch_async(queue) {
@@ -36,10 +38,8 @@ actual fun QRCamera(
 
                 if (device != null) {
                     try {
-                        // 4. 修正輸入裝置的 Null 檢查
                         val input = AVCaptureDeviceInput.deviceInputWithDevice(device, null)
 
-                        // 必須確認 input 不是 null 才能加入 session
                         if (input != null && captureSession.canAddInput(input)) {
                             captureSession.addInput(input)
                         }
@@ -48,7 +48,7 @@ actual fun QRCamera(
                         if (captureSession.canAddOutput(metadataOutput)) {
                             captureSession.addOutput(metadataOutput)
 
-                            val coordinator = ScannerCoordinator(onQrCodeScanned)
+                            // 🔥 這裡使用外面傳進來的 coordinator，而不是在裡面 new
                             metadataOutput.setMetadataObjectsDelegate(coordinator, dispatch_get_main_queue())
                             metadataOutput.setMetadataObjectTypes(listOf(AVMetadataObjectTypeQRCode))
                         }
@@ -65,7 +65,6 @@ actual fun QRCamera(
     )
 }
 
-// 協調器：負責接收掃描結果
 class ScannerCoordinator(val onScanned: (String) -> Unit) : NSObject(), AVCaptureMetadataOutputObjectsDelegateProtocol {
     override fun captureOutput(
         output: AVCaptureOutput,
